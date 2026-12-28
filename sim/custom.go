@@ -26,16 +26,18 @@ type Custom struct {
 
 // Route is one endpoint. A route with a kind moves money.
 type Route struct {
-	Method   string `json:"method"`
-	Path     string `json:"path"` // "/v1/transfers/{id}"
-	Kind     string `json:"kind,omitempty"`
-	Party    string `json:"party,omitempty"`    // where the body names who is paid: "destination.account"
-	Amount   string `json:"amount,omitempty"`   // the same for the amount
-	Currency string `json:"currency,omitempty"` // the same, or a fixed "=USD"
-	Meta     string `json:"meta,omitempty"`     // a reference the code gives
-	Status   int    `json:"status,omitempty"`   // default 200
-	Reply    any    `json:"reply,omitempty"`    // "$id", "$now", "$path.id" and "$body.x.y" are filled in; without it the body is sent back with an id
-	Saves    bool   `json:"saves,omitempty"`    // keep the reply, so that "$saved" can answer a later read by id
+	Method   string            `json:"method"`
+	Path     string            `json:"path"` // "/v1/transfers/{id}"
+	Kind     string            `json:"kind,omitempty"`
+	Party    string            `json:"party,omitempty"`    // where the body names who is paid: "destination.account"
+	Amount   string            `json:"amount,omitempty"`   // the same for the amount
+	Currency string            `json:"currency,omitempty"` // the same, or a fixed "=USD"
+	Meta     string            `json:"meta,omitempty"`     // a reference the code gives
+	Status   int               `json:"status,omitempty"`   // default 200
+	Reply    any               `json:"reply,omitempty"`    // "$id", "$now", "$path.id" and "$body.x.y" are filled in; without it the body is sent back with an id
+	Once     string            `json:"once,omitempty"`     // a guard that never expires: what this names ("$path.id", "quote_id") is paid only once
+	Headers  map[string]string `json:"headers,omitempty"`  // of the answer
+	Saves    bool              `json:"saves,omitempty"`    // keep the reply, so that "$saved" can answer a later read by id
 }
 
 func (c *Custom) Check() error {
@@ -204,22 +206,45 @@ func (c *Custom) Handle(w *World, r *Request) *Response {
 		if m := Map(body); m != nil && route.Saves {
 			w.Put(c.ID+":"+id, m)
 		}
-		return &Response{Status: int(First2(int64(route.Status), 200)), Body: body}
+		return &Response{Status: int(First2(int64(route.Status), 200)), Header: route.Headers, Body: body}
 	}
 	if route.Kind == "" {
 		return act()
 	}
-	key := ""
+	keys := []string{} // a provider may know a repeat by its header, by a field, or by either
 	if c.KeyHeader != "" {
-		key = r.Header.Get(c.KeyHeader)
+		keys = append(keys, r.Header.Get(c.KeyHeader))
 	}
-	if key == "" && c.KeyField != "" {
-		key = Str(At(r.Body, c.KeyField))
+	if c.KeyField != "" {
+		keys = append(keys, Str(At(r.Body, c.KeyField)))
 	}
+	key := First(keys...)
 	again := func() *Response { return &Response{Status: int(First2(int64(c.Clash), 409)), Body: c.Failure(409)} }
-	if c.Clash != 0 && key != "" {
-		if at, seen := w.SeenKey(c.ID, key); seen && w.Now().Sub(at) < c.KeyWindow() {
+	if c.Clash != 0 {
+		for _, k := range keys {
+			if at, seen := w.SeenKey(c.ID, k); k != "" && seen && w.Now().Sub(at) < c.KeyWindow() {
+				return again()
+			}
+		}
+	}
+	if route.Once != "" {
+		thing, _ := strings.CutPrefix(route.Once, "$path.")
+		v := Str(path[thing])
+		if v == "" {
+			v = Str(At(r.Body, route.Once))
+		}
+		mark := c.ID + " once " + route.Path + " " + v
+		if v != "" && w.Objects[mark] != nil {
 			return again()
+		}
+		pay := act
+		act = func() *Response { w.Put(mark, map[string]any{"id": mark}); return pay() }
+	}
+	if len(keys) == 2 && keys[0] != "" && keys[1] != "" {
+		// Known under both: the field finds the repeat when the header is new.
+		inner := act
+		act = func() *Response {
+			return w.Once(c.ID, keys[1], r.Path+Fingerprint(r.Body), c.KeyWindow(), func(x *Response) bool { return x.Status < 400 }, again, inner)
 		}
 	}
 	return w.Once(c.ID, key, r.Path+Fingerprint(r.Body), c.KeyWindow(), func(x *Response) bool { return x.Status < 400 }, again, act)

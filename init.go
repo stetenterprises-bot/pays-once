@@ -60,7 +60,10 @@ type project struct {
 	did       []string // what the setup installs, for the report
 	before    string   // install dependencies as they were on this day
 	notes     []string
+	harmless  string // why nothing here moves money
 
+	typed   string // see types()
+	classes map[string]bool
 	lab     *Lab
 	mu      sync.Mutex
 	learned map[string]string // environment that failed runs asked for
@@ -77,8 +80,9 @@ type candidate struct {
 	label   string   // a short name for files
 	assumed []string // what a person should check
 	own     int      // how much of the project's own logic it runs; more is better
+	rank    int      // among ways to call the same thing: 0 is tried first
+	shown   bool     // the documents show this call
 	files   map[string]string
-	unsure  bool // needs services that may not be needed
 }
 
 type attempt struct {
@@ -390,9 +394,7 @@ func (p *project) once(c *Config) *Outcome {
 
 // try plays one clean history of a candidate and repairs the configuration as long as the output says what is missing.
 func (p *project) try(k *candidate) *attempt {
-	for name, text := range k.files {
-		_ = os.WriteFile(filepath.Join(p.dir, name), []byte(text), 0o644)
-	}
+	k.write(p.dir)
 	var a *attempt
 	for i := 0; i < 5 && time.Now().Before(p.until); i++ {
 		o := p.once(k.c)
@@ -480,14 +482,20 @@ func (p *project) repair(k *candidate, o *Outcome) bool {
 
 // find tries candidates, the ones with the most of the project's own logic first, and keeps what pays.
 func (p *project) find(list []*candidate) []*attempt {
-	sort.SliceStable(list, func(i, j int) bool { return list[i].own > list[j].own })
+	sort.SliceStable(list, func(i, j int) bool {
+		a, b := list[i], list[j]
+		if a.own/10 != b.own/10 {
+			return a.own > b.own
+		}
+		return a.rank < b.rank || a.rank == b.rank && a.own > b.own
+	})
 	for i := 0; i < len(list); {
 		good := []*attempt{}
 		seen := map[string]bool{}
 		// Every target of the best kind is tried, each with its best arguments first.
 		for kind := list[i].own / 10; i < len(list) && list[i].own/10 == kind; {
 			j := i
-			for j < len(list) && list[j].own == list[i].own {
+			for j < len(list) && list[j].own/10 == kind && list[j].rank == list[i].rank {
 				j++
 			}
 			got := make([]*attempt, j-i)
@@ -503,22 +511,30 @@ func (p *project) find(list []*candidate) []*attempt {
 				if a == nil || a.paid == 0 {
 					continue
 				}
-				if seen[a.cand.label] {
-					for f := range a.cand.files {
-						_ = os.Remove(filepath.Join(p.dir, f))
-					}
-					continue
+				if !seen[a.cand.label] {
+					seen[a.cand.label] = true
+					good = append(good, a)
 				}
-				seen[a.cand.label] = true
-				good = append(good, a)
 			}
 			i = j
 		}
+		if slices.ContainsFunc(good, func(a *attempt) bool { return a.cand.shown }) { // then the other functions are inner parts
+			good = slices.DeleteFunc(good, func(a *attempt) bool { return !a.cand.shown })
+		}
 		if len(good) > 0 {
+			for _, a := range good { // another try may have used and removed the same file
+				a.cand.write(p.dir)
+			}
 			return good
 		}
 	}
 	return nil
+}
+
+func (k *candidate) write(dir string) {
+	for name, text := range k.files {
+		_ = os.WriteFile(filepath.Join(dir, name), []byte(text), 0o644)
+	}
 }
 
 // plan installs what is needed, then looks for ways to pay. install runs one setup command.
@@ -701,11 +717,11 @@ func (p *project) blocked() (reason, next string) {
 	switch {
 	case len(p.src) == 0:
 		return "There is no source code here that this tool can read.", "Point it at the folder that has the payment code."
-	case len(p.providers) == 0 && len(p.others) > 0:
+	case p.last == nil && len(p.providers) == 0 && len(p.others) > 0:
 		return fmt.Sprintf("The payment calls go to %s. There is no stand-in for that yet.", strings.Join(p.others, ", ")), "The test knows " + strings.Join(standins(), ", ") + `. Another provider can be described under "stand_ins" in pays-once.json, from its own documentation. ` + prompt
-	case len(p.sites) == 0 && len(p.providers) == 0 && regexp.MustCompile(`(?i)checkout\.sessions?\.create|payment_?links?\.create|checkout/sessions`).MatchString(p.code()):
+	case p.last == nil && len(p.sites) == 0 && len(p.providers) == 0 && regexp.MustCompile(`(?i)checkout\.sessions?\.create|payment_?links?\.create|checkout/sessions`).MatchString(p.code()):
 		return "This project only opens the provider's own payment page. The customer pays there, and the code itself never asks for money.", "There is nothing here that a crash could pay twice. If the code gives refunds or pays sellers somewhere else, test that part."
-	case len(p.sites) == 0 && len(p.providers) == 0:
+	case p.last == nil && len(p.sites) == 0 && len(p.providers) == 0:
 		return "No call to a payment provider was found in the code.", "If the payment is made by another service or a private package, test that one. Stand-ins exist for " + strings.Join(standins(), ", ") + "; others can be described in pays-once.json."
 	}
 	for _, n := range p.notes {
@@ -718,11 +734,14 @@ func (p *project) blocked() (reason, next string) {
 		where = fmt.Sprintf(" Payment code was found, for example at %s:%d.", p.sites[0].file, p.sites[0].line)
 	}
 	a := p.last
+	if p.harmless != "" && (a == nil || len(a.out.Calls) == 0) {
+		return p.harmless, "There is nothing here that a crash could pay twice. If a tool with another kind of name does move money, name it in pays-once.json. " + prompt
+	}
 	if a == nil {
 		return "Nothing was found that can be started and leads to a payment." + where, prompt
 	}
 	said := lastLines(strings.TrimSpace(a.out.Log), 4)
-	if m := regexp.MustCompile(`(?m)^.*(?:Error|error|Exception|panic)\b.*:.*$`).FindAllString(a.out.Log, -1); len(m) > 0 {
+	if m := regexp.MustCompile(`(?m)^(?:.*[^\w])?(?:\w*Error|error|\w*Exception|panic)\b[^\n]{0,40}?: .*$`).FindAllString(a.out.Log, -1); len(m) > 0 {
 		said = strings.TrimSpace(m[len(m)-1])
 	}
 	if n := len(a.out.Attempts); n > 0 && a.out.Attempts[n-1].Answer != "" {
@@ -744,8 +763,8 @@ func (p *project) blocked() (reason, next string) {
 	switch n := len(a.out.Attempts); {
 	case len(a.out.Calls)+len(a.out.Unknown) == 0 && a.cand.c.Trigger.MCP != nil && n > 0 && a.out.Attempts[n-1].OK:
 		next = "The tools answer without calling a payment provider, so this server does not seem to move money. If one of them does, put its real arguments into pays-once.json. " + prompt
-	case len(a.out.Calls) > 0 && a.cand.c.Trigger.MCP != nil:
-		next = "The tools may only prepare payments that a person confirms, and then there is nothing to pay twice here. If one of them does move money, put its real arguments into pays-once.json. " + prompt
+	case len(a.out.Calls) > 0 && (a.cand.c.Trigger.MCP != nil || n > 0 && a.out.Attempts[n-1].OK):
+		next = "It seems to prepare payments that a person confirms on the provider's page, and then there is nothing to pay twice here. If something here does move money, put its real arguments into pays-once.json. " + prompt
 	case strings.Contains(said, "Cannot find module") || strings.Contains(said, "No module named"):
 		next = "A dependency is missing. Add it to the project, then run this again. " + prompt
 	default:

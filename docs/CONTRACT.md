@@ -108,7 +108,8 @@ Describe it in `pays-once.json`. `source` is required: what the provider documen
   "routes": [
     { "method": "POST", "path": "/v1/transfers", "kind": "transfer", "party": "destination.id", "amount": "amount", "currency": "currency", "meta": "reference",
       "saves": true, "reply": { "id": "$id", "status": "pending", "amount": "$body.amount", "created_at": "$now" } },
-    { "method": "GET", "path": "/v1/transfers/{id}", "reply": "$saved" }
+    { "method": "POST", "path": "/v1/quotes/{id}/execute", "kind": "transfer", "amount": "amount", "currency": "=USD", "once": "$path.id" }, // a guard that never expires: one quote is paid once
+    { "method": "GET", "path": "/v1/transfers/{id}", "reply": "$saved", "headers": { "X-Request-Id": "r1" } }
   ]
 }]
 ```

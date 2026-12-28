@@ -67,6 +67,12 @@ app.post("/orders/:id/refund", async (req, res) => {
   res.statusCode = r.status; res.end(await r.text());
 });
 http.createServer((req, res) => { let b = ""; req.on("data", (d) => b += d); req.on("end", () => { req.body = b ? JSON.parse(b) : {}; /^\/orders\/\w+\/refund$/.test(req.url) ? routes["/orders/:id/refund"](req, res) : (res.statusCode = 404, res.end()); }); }).listen(4123);`}},
+		{name: "command line", what: "the command paytool refund, as the README shows it", pays: "refund of 700 USD to charge ch_1Order", files: map[string]string{
+			"package.json": `{"name": "paytool", "type": "module", "bin": {"paytool": "cli.js"}}`,
+			"README.md":    "```bash\nnpx paytool balance show\nnpx paytool refund <charge-id> \\\n  --amount 700  # cents\n```\n",
+			"cli.js": `const [verb, charge, flag, amount, k, key] = process.argv.slice(2);
+if (verb !== "refund" || flag !== "--amount" || k !== "--idempotency-key" || !key) throw new Error("usage");
+const r = await fetch("https://api.stripe.com/v1/refunds", { method: "POST", headers: { "idempotency-key": key }, body: new URLSearchParams({ charge, amount }) }); if (!r.ok) throw new Error(await r.text());`}},
 		{name: "library", what: "the function PayoutClient.sendPayout", pays: "transfer of 700 USD to acct_1Seller", files: map[string]string{
 			"package.json": `{"name": "lib", "type": "module", "main": "index.js"}`,
 			"index.js": `export class PayoutClient { constructor({ apiKey }) { if (!apiKey) throw new Error("no key"); this.apiKey = apiKey; }
@@ -157,7 +163,7 @@ export declare class Shop { constructor(options: { secretKey: string; baseUrl?: 
 	if want := `"ch_1Order", { "amount": 700, "orderId": "order_42", "tags": ["order_42"] }`; args != want {
 		t.Errorf("got  %s\nwant %s", args, want)
 	}
-	if args = p.args("js", probed{Path: "Shop", Class: true, Text: "options"}, true, 0); args != `{ "secretKey": "sk_test_x" }` {
+	if args = p.args("js", probed{Path: "Shop", Class: true, Text: "options"}, true, 1); args != `{ "secretKey": "sk_test_x" }` {
 		t.Errorf("constructor: %s", args)
 	}
 	// What the documents show is used when it is made of plain values only.

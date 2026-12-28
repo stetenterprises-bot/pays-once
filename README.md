@@ -53,3 +53,7 @@ Linux on x86-64, kernel 5.12 or newer, with unprivileged user namespaces. On Ubu
 ## Words to use about a result
 
 "Passed this test on this date for this version." Never that a program is certified, or that it cannot pay twice. Findings about someone else's project go to its maintainers privately, and are never published by us.
+
+## License
+
+[Functional Source License 1.1, Apache 2.0 future license](LICENSE.md) (`FSL-1.1-ALv2`). In short: use it for your own projects, paid work included, change it and share it. Do not offer it to others as a product or service that competes with ours. Two years after a version is published, that version is also available under Apache 2.0. The license text decides, not this summary.

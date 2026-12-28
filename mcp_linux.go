@@ -246,7 +246,7 @@ func (p *project) tools() (command string, env map[string]string, list *toolList
 				got = toolList{}
 				if o = p.once(c); unpack(o.Log, &got) && got.Error == "" && got.Total > 0 {
 					if len(got.Tools) == 0 {
-						p.notes = append(p.notes, fmt.Sprintf("The MCP server has %d tools and none of them sounds as if it moves money.", got.Total))
+						p.harmless = fmt.Sprintf("The MCP server has %d tools and none of them sounds as if it moves money.", got.Total)
 					}
 					return base + extra, c.Env, &got
 				}
@@ -309,7 +309,7 @@ func (p *project) toolCandidates() []*candidate {
 					note += " It offers an idempotency key (" + k + "), and the same one is sent every time."
 				}
 			}
-			out = append(out, &candidate{c: c, what: "the tool " + t.Name, label: slug(t.Name), assumed: []string{note}, own: 29 - style})
+			out = append(out, &candidate{c: c, what: "the tool " + t.Name, label: slug(t.Name), assumed: []string{note}, own: 29, rank: style})
 		}
 	}
 	return out

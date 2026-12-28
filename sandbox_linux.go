@@ -221,6 +221,21 @@ func (b *box) seal() error {
 	if err != nil {
 		return err
 	}
+	// Before the home folder: the databases are kept there, and in a container a layer on that layer would be one too many.
+	if b.job.Postgres != "" {
+		pg, err := over("pg", b.job.Postgres)
+		if err == nil {
+			err = os.Chmod(pg, 0o700) // the server refuses a folder that others can read
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if b.job.MySQL != "" {
+		if _, err := over("my", b.job.MySQL); err != nil {
+			return err
+		}
+	}
 	if home != "" && home != "/" && !strings.HasPrefix(home+"/", dir+"/") {
 		h, err := over("home", home)
 		if err != nil {
@@ -240,20 +255,6 @@ func (b *box) seal() error {
 			}
 		}
 		if err := mount(h, home, "", msBind|msRec, ""); err != nil {
-			return err
-		}
-	}
-	if b.job.Postgres != "" {
-		pg, err := over("pg", b.job.Postgres)
-		if err == nil {
-			err = os.Chmod(pg, 0o700) // the server refuses a folder that others can read
-		}
-		if err != nil {
-			return err
-		}
-	}
-	if b.job.MySQL != "" {
-		if _, err := over("my", b.job.MySQL); err != nil {
 			return err
 		}
 	}

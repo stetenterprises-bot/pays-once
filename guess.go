@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"encoding/pem"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -40,7 +41,7 @@ var (
 // The order matters: the first rule that matches the name wins.
 var nameRules = map[string][]rule{
 	"stripe": rules(
-		`paymentintent|^intent|^pi$|^piid$`, "pi_1Order", `refundid`, "re_1Order", `payoutid`, "po_1Order", `transferid`, "tr_1Order", `^charge$|chargeid|transactionid|^txn`, "ch_1Order", `invoice`, "in_1Order",
+		`paymentintent|^intent|^pi$|^piid$|paymentid$|^payment$`, "pi_1Order", `refundid`, "re_1Order", `payoutid`, "po_1Order", `transferid`, "tr_1Order", `^charge$|chargeid|transactionid|^txn`, "ch_1Order", `invoice`, "in_1Order",
 		`subscription`, "sub_1Order", `paymentmethodtypes?`, "card", `paymentmethod|^pm$|^card(id)?$`, "pm_card_visa", `customeremail|useremail`, "buyer@example.com", `customer(id)?$|^payer|^cus(id)?$|^buyer`, "cus_1Buyer",
 		`destination|connect|stripeaccount|account(id)?$|seller|recipient|payee|vendor|merchant|provider(id)?$|creator|driver|^to$|beneficiary`, "acct_1Seller", `source|token`, "tok_visa", `price(id)?$`, "price_1", `product`, "prod_1", `session`, "cs_test_1"),
 	"paypal": rules(`captureid`, "2GG279541U471931P", `authorizationid`, "0VF52814937998046", `batchid`, "order-42", `(paypal)?orderid|^order$`, "5O190127TN364715T", `payerid`, "7E7MGXCWTTKK2", `recipienttype`, "EMAIL",
@@ -75,7 +76,7 @@ func purposeOf(name, provider string) purpose {
 
 // guess makes a value for one argument. hint is its description, or the text around it. ok is false when nothing fits.
 func guess(name, kind, hint string, p purpose) (v any, ok bool) {
-	n, h := bare(name), strings.ToLower(hint)
+	n, h := bare(name), strings.ToLower(regexp.MustCompile(`(?s)(\. |\n\s*\*?\s*\n).*`).ReplaceAllString(hint, "")) // the first sentence
 	kind = strings.ToLower(kind)
 	number := strings.Contains(kind, "int") || strings.Contains(kind, "number") || strings.Contains(kind, "float") || strings.Contains(kind, "decimal")
 	switch {
@@ -83,13 +84,15 @@ func guess(name, kind, hint string, p purpose) (v any, ok bool) {
 		return yesName.MatchString(n) && !noName.MatchString(n), true
 	case idemName.MatchString(n):
 		return "order-42", true
+	case p.provider != "" && regexp.MustCompile(`^(payment)?(gateway|provider|processor|psp|rail)(name|type)?$`).MatchString(n):
+		return p.provider, true
 	case strings.Contains(n, "currency"):
 		if p.provider == "stripe" || p.provider == "" {
 			return "usd", true
 		}
 		return "USD", true
 	case moneyName.MatchString(n) && (number || kind == "" || strings.Contains(kind, "string") || kind == "str" || kind == "any"):
-		major := p.provider != "stripe" || regexp.MustCompile(`dollar|major unit|decimal|e\.g\.,? ?\$?\d+\.\d\d`).MatchString(h)
+		major := p.provider != "stripe" || regexp.MustCompile(`dollar|major unit|base (currency )?unit|whole unit|decimal|e\.g\.,? ?\$?\d+\.\d\d`).MatchString(h)
 		if strings.Contains(n, "cents") || regexp.MustCompile(`cents|smallest|minor unit`).MatchString(h) {
 			major = false
 		}
@@ -162,11 +165,11 @@ func seeds(provider string) string {
 		return ""
 	}
 	return `{"stripe": [
-		{"id": "ch_1Order", "object": "charge", "amount": 5000, "amount_refunded": 0, "currency": "usd", "status": "succeeded", "paid": true, "captured": true, "customer": "cus_1Buyer"},
-		{"id": "pi_1Order", "object": "payment_intent", "amount": 5000, "amount_received": 5000, "currency": "usd", "status": "succeeded", "customer": "cus_1Buyer", "metadata": {}},
-		{"id": "pi_1Open", "object": "payment_intent", "amount": 5000, "currency": "usd", "status": "requires_confirmation", "customer": "cus_1Buyer", "payment_method": "pm_card_visa", "metadata": {}},
-		{"id": "pi_1Held", "object": "payment_intent", "amount": 5000, "currency": "usd", "status": "requires_capture", "latest_charge": "ch_1Held", "amount_capturable": 5000, "customer": "cus_1Buyer", "metadata": {}},
-		{"id": "ch_1Held", "object": "charge", "amount": 5000, "amount_refunded": 0, "currency": "usd", "status": "succeeded", "paid": true, "captured": false, "customer": "cus_1Buyer"},
+		{"id": "ch_1Order", "object": "charge", "amount": 500000, "amount_refunded": 0, "currency": "usd", "status": "succeeded", "paid": true, "captured": true, "customer": "cus_1Buyer"},
+		{"id": "pi_1Order", "object": "payment_intent", "amount": 500000, "amount_received": 500000, "currency": "usd", "status": "succeeded", "customer": "cus_1Buyer", "metadata": {}},
+		{"id": "pi_1Open", "object": "payment_intent", "amount": 500000, "currency": "usd", "status": "requires_confirmation", "customer": "cus_1Buyer", "payment_method": "pm_card_visa", "metadata": {}},
+		{"id": "pi_1Held", "object": "payment_intent", "amount": 500000, "currency": "usd", "status": "requires_capture", "latest_charge": "ch_1Held", "amount_capturable": 500000, "customer": "cus_1Buyer", "metadata": {}},
+		{"id": "ch_1Held", "object": "charge", "amount": 500000, "amount_refunded": 0, "currency": "usd", "status": "succeeded", "paid": true, "captured": false, "customer": "cus_1Buyer"},
 		{"id": "in_1Open", "object": "invoice", "amount_due": 5000, "currency": "usd", "status": "open", "paid": false, "customer": "cus_1Buyer", "metadata": {}}]}`
 }
 
@@ -369,7 +372,7 @@ func anyOf(m map[string]any) []any {
 }
 
 func pick(e []any, p purpose) any {
-	for _, want := range []string{p.verb, "usd", "succeed", "live", "email", "standard", "automatic"} {
+	for _, want := range []string{p.provider, p.verb, "usd", "succeed", "live", "email", "standard", "automatic"} {
 		for _, x := range e {
 			if t, _ := x.(string); want != "" && strings.Contains(strings.ToLower(t), want) {
 				return x
@@ -383,6 +386,9 @@ func pick(e []any, p purpose) any {
 // "really?", and above all the idempotency key if the code offers one. Leaving that out would be unfair to the code.
 func matters(name string, all map[string]any, must map[string]bool, p purpose) bool {
 	n := bare(name)
+	if companies.MatchString(n) || slices.ContainsFunc(standins(), func(x string) bool { return x != p.provider && strings.Contains(n, x) }) {
+		return false // an option for another provider
+	}
 	if idemName.MatchString(n) || moneyName.MatchString(n) || strings.Contains(n, "currency") || yesName.MatchString(n) && !noName.MatchString(n) && !strings.Contains(n, "method") && !strings.Contains(n, "url") && !strings.HasSuffix(n, "id") {
 		return true
 	}

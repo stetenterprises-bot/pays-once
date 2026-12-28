@@ -1,5 +1,5 @@
 # pays-once with the usual languages and databases, for computers without Linux namespaces of their own.
-#   docker run --rm --security-opt seccomp=unconfined --security-opt apparmor=unconfined --cap-add SYS_ADMIN -v "$PWD:/work" pays-once run /work
+#   docker run --rm --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined --cap-add SYS_ADMIN -v "$PWD:/work" pays-once run /work
 FROM golang:1.27-bookworm AS build
 WORKDIR /src
 COPY go.mod *.go ./

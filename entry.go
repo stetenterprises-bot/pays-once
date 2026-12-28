@@ -324,13 +324,19 @@ func arguments(text string, p purpose) string {
 func (p *project) commandCandidates() []*candidate {
 	out := []*candidate{}
 	seen := map[string]bool{}
-	add := func(cmd, what, repeat string, own int) {
-		if cmd = strings.TrimSpace(cmd); seen[cmd] || len(out) > 24 {
+	keyFlag := find1(`(--(?:idempotency-?key|request-id))\b`, p.code())
+	var add func(cmd, what, repeat string, own int)
+	add = func(cmd, what, repeat string, own int) {
+		if cmd = strings.TrimSpace(cmd); keyFlag != "" && !strings.Contains(cmd, keyFlag) && !seen[cmd] {
+			add(cmd+" "+keyFlag+" order-42", what, repeat, own) // a careful caller uses the key that the command offers
+			own--                                               // without it only if this command does not know the flag
+		}
+		if seen[cmd] || len(out) > 24 {
 			return
 		}
 		seen[cmd] = true
 		c := p.pyEnv(p.config(Trigger{Command: cmd, Repeat: repeat}))
-		out = append(out, &candidate{c: c, what: what, label: slug(strings.TrimSuffix(what, ", as the README shows it")), own: own})
+		out = append(out, &candidate{c: c, what: what, label: slug(strings.TrimSuffix(what, ", as the README shows it")), own: own/10*10 + 5, rank: 40 - own})
 	}
 	paying := map[string]bool{}
 	for _, s := range p.sites {

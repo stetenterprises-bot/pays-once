@@ -12,7 +12,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -28,7 +27,7 @@ type Lab struct {
 	slots     chan struct{}
 	mu        sync.Mutex
 	Count     int // histories run
-	running   atomic.Int32
+	lane      chan struct{}
 	Progress  func(int)
 }
 
@@ -43,7 +42,7 @@ func newLab(dir string, c *Config, workers int) (*Lab, error) {
 			workers *= 4 // servers spend most of a history waiting
 		}
 	}
-	l := &Lab{Dir: dir, Config: c, ca: ca, slots: make(chan struct{}, workers)}
+	l := &Lab{Dir: dir, Config: c, ca: ca, slots: make(chan struct{}, workers), lane: make(chan struct{}, 1)}
 	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -178,11 +177,7 @@ func inNamespaces(c *exec.Cmd) {
 func (l *Lab) Run(p Plan, record bool) *Outcome {
 	l.slots <- struct{}{}
 	defer func() { <-l.slots }()
-	// One history at a time is always allowed, so that a small run is not starved by large ones.
-	if l.running.Add(1) > 1 {
-		defer machineSlot()()
-	}
-	defer l.running.Add(-1)
+	defer machineSlot(l.lane)()
 	in, _ := json.Marshal(Job{Dir: l.Dir, Config: l.Config, Plan: p, Record: record, CA: l.ca, Bundles: l.bundles, Postgres: l.pg, PGBin: l.bin, MySQL: l.my, MyBin: l.mybin})
 	c := exec.Command("/proc/self/exe", "__sandbox")
 	var out, errs bytes.Buffer

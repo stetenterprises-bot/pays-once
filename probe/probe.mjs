@@ -30,6 +30,7 @@ function arrow(src) {
 function look(i, path, v, depth, seen) {
   if (v === null || (typeof v !== 'function' && typeof v !== 'object') || seen.has(v) || found.length > 600) return;
   seen.add(v);
+  if (v.constructor?.name === 'Stripe' && depth > 0) return; // the provider's own library, not this project's code
   if (typeof v === 'function') {
     const src = Function.prototype.toString.call(v);
     if (src.includes('[native code]')) return;
@@ -60,6 +61,7 @@ function look(i, path, v, depth, seen) {
 }
 
 const list = JSON.parse(process.argv[2]);
+const seen = new Set();
 for (let i = 0; i < list.length; i++) {
   try {
     const at = resolve(list[i].file);
@@ -69,10 +71,13 @@ for (let i = 0; i < list.length; i++) {
     }
     let Stripe;
     try { Stripe = (await import('stripe')).default; } catch {}
-    look(i, '', list[i].make ? await new Function('m', 'Stripe', `return (${list[i].make})`)(m, Stripe) : m, 0, new Set());
+    look(i, '', list[i].make ? await new Function('m', 'Stripe', `return (${list[i].make})`)(m, Stripe) : m, 0, seen);
   } catch (e) {
     errors.push(`${list[i].file}: ${String(e?.message ?? e).slice(0, 500)}`);
   }
 }
-for (const f of found) if (f.pays) { f.pays = undefined; }
+// The log of a history holds 64 KB, so the sources share a budget, and what looks like money comes first.
+let left = 120000;
+const money = (f) => /refund|transfer|payout|charge|pay|disburs|captur/i.test(f.path) + 2 * /\.create\(|\/v\d\/|fetch\(/.test(f.src);
+for (const f of [...found].sort((a, b) => money(b) - money(a))) { f.pays = undefined; f.src = f.src.slice(0, Math.max(0, Math.min(left, 4000))); left -= f.src.length; }
 process.stdout.write('\n<<pays-once:' + gzipSync(JSON.stringify({ found, errors })).toString('base64') + '>>\n', () => process.exit(0));

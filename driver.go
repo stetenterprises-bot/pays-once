@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	_ "embed"
 	"encoding/json"
 	"fmt"
@@ -38,6 +39,7 @@ type param struct {
 	Schema     map[string]any `json:"schema"`
 	Required   bool           `json:"required"`
 	Positional bool           `json:"positional"`
+	typ        string         // TypeScript: the declared type
 }
 
 type probeJob struct {
@@ -171,12 +173,17 @@ func (p *project) drivers(lang string, modules []string) []*candidate {
 		jobs = append(jobs, probeJob{File: m})
 	}
 	found, _ := p.probe(lang, jobs)
+	p.classes = map[string]bool{}
+	for _, f := range found {
+		p.classes[f.Path] = f.Class
+	}
 	out := p.calls(lang, jobs, found)
 	// Classes and factories: build one and look at what it can do.
 	makes := []probeJob{}
 	seen := map[string]bool{}
+	slices.SortStableFunc(found, func(a, b probed) int { return p.foreign(a.Path) - p.foreign(b.Path) })
 	for _, f := range found {
-		if seen[f.Path] || len(makes) > 14 || regexp.MustCompile(`(?i)error|exception|config$|webhook|schema`).MatchString(f.Path) {
+		if seen[f.Path] || len(makes) > 14 || p.foreign(f.Path) == 2 || regexp.MustCompile(`(?i)error|exception|config$|webhook|schema`).MatchString(f.Path) {
 			continue
 		}
 		last := f.Path[strings.LastIndex(f.Path, ".")+1:]
@@ -185,7 +192,7 @@ func (p *project) drivers(lang string, modules []string) []*candidate {
 			continue
 		}
 		seen[f.Path] = true
-		args := p.args(lang, f, true, 0)
+		args := p.args(lang, f, true, 1, "", jobs[f.I].File)
 		new := ""
 		if f.Class && lang == "js" {
 			new = "new "
@@ -215,6 +222,23 @@ func (p *project) drivers(lang string, modules []string) []*candidate {
 	return kept
 }
 
+var private = regexp.MustCompile(`\b(private|protected)\s`)
+
+// types is the text of all TypeScript declarations.
+func (p *project) types() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.typed == "" {
+		p.typed = " "
+		for _, s := range p.src {
+			if regexp.MustCompile(`\.[mc]?ts$`).MatchString(s.name) {
+				p.typed += s.text + "\n"
+			}
+		}
+	}
+	return p.typed
+}
+
 func (p *project) calls(lang string, jobs []probeJob, found []probed) []*candidate {
 	out := []*candidate{}
 	have := map[string]bool{}
@@ -225,10 +249,13 @@ func (p *project) calls(lang string, jobs []probeJob, found []probed) []*candida
 		if j := jobs[f.I]; j.note != "" {
 			name = j.note + "." + f.Path
 		}
-		if f.Class || have[name] || notMoney.MatchString(last) || !(pays || strongWord.MatchString(last) || moneyWord.MatchString(f.Path) && regexp.MustCompile(`(?i)create|send|execute|process|make|submit|run`).MatchString(last)) || regexp.MustCompile(`(?i)webhook|format|error|link|session|customer|parse|is[A-Z]`).MatchString(last) {
+		if f.Class || have[name] || p.foreign(name) == 2 || notMoney.MatchString(last) || !(pays || strongWord.MatchString(last) || moneyWord.MatchString(f.Path) && regexp.MustCompile(`(?i)create|send|execute|process|make|submit|run`).MatchString(last)) || regexp.MustCompile(`(?i:webhook|format|error|link|session|customer|parse|validate)|^is[A-Z]`).MatchString(last) {
 			continue
 		}
 		have[name] = true
+		if private.MatchString(p.types()) && regexp.MustCompile(`\b(?:private|protected)\s+(?:async\s+)?`+regexp.QuoteMeta(last)+`\b`).MatchString(p.types()) {
+			continue // not for callers
+		}
 		own := 12
 		if pays {
 			own = 14
@@ -238,8 +265,13 @@ func (p *project) calls(lang string, jobs []probeJob, found []probed) []*candida
 		}
 		seen := map[string]bool{}
 		tries := p.shown(lang, last, false)
+		full := p.args(lang, f, false, 0, jobs[f.I].note, jobs[f.I].File)
+		if keyed := regexp.MustCompile(`(?i)idempot|request_?id`); keyed.MatchString(full) {
+			// An example that leaves out the key which the function offers would be unfair to the code.
+			tries = slices.DeleteFunc(tries, func(a string) bool { return !keyed.MatchString(a) })
+		}
 		from := len(tries)
-		tries = append(tries, p.args(lang, f, false, 0), p.args(lang, f, false, 1))
+		tries = append(tries, full, p.args(lang, f, false, 1, jobs[f.I].note, jobs[f.I].File))
 		for i, args := range tries {
 			if seen[args] {
 				continue
@@ -258,7 +290,7 @@ func (p *project) calls(lang string, jobs []probeJob, found []probed) []*candida
 			if regexp.MustCompile(`(?i)idempot|request_?id`).MatchString(args) {
 				note += " It sends an idempotency key, and the same one is sent every time."
 			}
-			out = append(out, &candidate{c: c, what: "the function " + name, label: label, own: best, files: map[string]string{file: text}, assumed: []string{note}})
+			out = append(out, &candidate{c: c, what: "the function " + name, label: label, own: best, rank: i, shown: i < from, files: map[string]string{file: text}, assumed: []string{note}})
 		}
 	}
 	return out
@@ -280,7 +312,7 @@ func (p *project) driver(lang string, j probeJob, fn, args, label string) (file,
 			"const result = await " + on + "(" + args + ");\n" +
 			"console.log(JSON.stringify(result) ?? 'done');\n" +
 			"// A caller treats these answers as \"it did not work\".\n" +
-			"process.exit(result?.success === false || result?.ok === false || result?.error ? 1 : 0);\n"
+			"process.exit(result?.success === false || result?.ok === false || result?.error || /^(fail|error)/i.test(result?.status) ? 1 : 0);\n"
 		cmd = "node " + file
 		if regexp.MustCompile(`\.[mc]?tsx?$`).MatchString(j.File) {
 			cmd = strings.TrimSuffix(p.node("x.ts"), "x.ts") + file
@@ -299,17 +331,17 @@ func (p *project) driver(lang string, j probeJob, fn, args, label string) (file,
 	text = "# Generated by `pays-once init`. It calls one function of this project, as a caller would. Check the arguments.\nimport asyncio, importlib, inspect, sys\nfrom decimal import Decimal as D\n" + sdk +
 		"m = importlib.import_module(\"" + j.File + "\")\n\n\nasync def main():\n" + made + "    result = " + on + "(" + args + ")\n" +
 		"    return await result if inspect.isawaitable(result) else result\n\n\nresult = asyncio.run(main())\nprint(result)\n" +
-		"# A caller treats these answers as \"it did not work\".\nsys.exit(1 if isinstance(result, dict) and (result.get(\"success\") is False or result.get(\"ok\") is False or result.get(\"error\")) else 0)\n"
+		"# A caller treats these answers as \"it did not work\".\nsys.exit(1 if isinstance(result, dict) and (result.get(\"success\") is False or result.get(\"ok\") is False or result.get(\"error\") or str(result.get(\"status\")).lower().startswith((\"fail\", \"error\"))) else 0)\n"
 	return file, text, ".venv/bin/python " + file
 }
 
 // args writes the arguments of a call. setup is true for a constructor or a factory, which wants keys and settings.
-func (p *project) args(lang string, f probed, setup bool, style int) string {
+func (p *project) args(lang string, f probed, setup bool, style int, where ...string) string {
 	list := f.Params
 	if lang == "js" {
-		list = p.jsParams(f)
+		list = p.jsParams(f, append(where, "")[0])
 	}
-	u := purposeOf(f.Path, p.provider)
+	u := purposeOf(f.Path, p.providerOf(strings.Join(where, " ")+" "+f.Path))
 	if p.pay.MatchString(f.Src) && u.verb == "charge" {
 		if v := find1(`(?i)(refund|transfer|payout|capture)s?\??\.?(?:create|capture)`, f.Src); v != "" {
 			u.verb = strings.ToLower(v)
@@ -318,6 +350,12 @@ func (p *project) args(lang string, f probed, setup bool, style int) string {
 	out := []string{}
 	for i, a := range list {
 		v, known := p.value(a, u, setup, style)
+		if setup && !known && lang == "js" && a.Schema["type"] != "object" {
+			v = code("undefined") // a logger, a clock, a store: not for guessing
+			if p.classes[a.typ] {
+				v = code("new m." + a.typ + "()")
+			}
+		}
 		if !a.Required && !known {
 			if lang == "js" && slices.ContainsFunc(list[i+1:], func(b param) bool { return b.Required }) {
 				out = append(out, "undefined")
@@ -353,7 +391,7 @@ func (p *project) value(a param, u purpose, setup bool, style int) (v any, known
 		return m, true
 	}
 	if setup {
-		if s := p.secret(a.Name); s != "" {
+		if s := p.secret(a.Name, u.provider); s != "" {
 			return s, true
 		}
 	}
@@ -370,7 +408,7 @@ func (p *project) value(a param, u purpose, setup bool, style int) (v any, known
 			return map[string]any{}, a.Required
 		}
 	}
-	return v, known && (a.Required || matters(a.Name, map[string]any{a.Name: 1}, nil, u))
+	return v, known && (a.Required || !setup && matters(a.Name, map[string]any{a.Name: 1}, nil, u))
 }
 
 // settings puts keys into the options of a client, also into the part that is named after the provider.
@@ -382,12 +420,12 @@ func (p *project) settings(props, m map[string]any, u purpose) {
 		switch {
 		case sdkClient.MatchString(n) && p.deps["stripe"] && len(inner) == 0:
 			m[k] = code(`new Stripe("sk_test_x")`)
-		case p.provider != "" && strings.Contains(n, p.provider) && len(inner) > 0:
-			x, _ := fromSchema(k, sub, u, 0, 0).(map[string]any)
+		case u.provider != "" && strings.Contains(n, u.provider) && len(inner) > 0:
+			x, _ := fromSchema(k, sub, u, 1, 0).(map[string]any)
 			p.settings(inner, x, u)
 			m[k] = x
-		case p.secret(k) != "" && len(inner) == 0:
-			m[k] = p.secret(k)
+		case p.secret(k, u.provider) != "" && len(inner) == 0:
+			m[k] = p.secret(k, u.provider)
 		case regexp.MustCompile(`url|fetch|logger|timeout|retr`).MatchString(n):
 			delete(m, k)
 		}
@@ -408,7 +446,7 @@ func (p *project) shown(lang, name string, setup bool) []string {
 		}
 		for _, at := range re.FindAllStringIndex(s.text, 12) {
 			a := balanced(s.text[at[1]-1 : min(len(s.text), at[1]+5000)])
-			if a = tidy(lang, a); a != "" && !slices.Contains(out, a) && len(out) < 4 {
+			if a = tidy(lang, a); a != "" && (setup || p.foreign(a) < 2) && !slices.Contains(out, a) && len(out) < 4 {
 				out = append(out, a)
 			}
 		}
@@ -469,15 +507,38 @@ func tidy(lang, a string) string {
 	return strings.TrimSpace(regexp.MustCompile(`\s+`).ReplaceAllString(a, " "))
 }
 
+var companies = regexp.MustCompile(`(?i)moyasar|paymob|razorpay|paystack|flutterwave|mollie|cashfree|square|adyen|braintree|paddle|hyperpay|pawapay|yellow_?card|daraja|mpesa|esewa|khalti|stcpay|phonepe|paytm|mercado|xendit|midtrans|omise|gocardless|dodo|lemon`)
+
+// foreign says how far a name is from the providers that have a stand-in: 0 names one, 2 names another company.
+func (p *project) foreign(name string) int {
+	switch {
+	case slices.ContainsFunc(standins(), func(x string) bool { return strings.Contains(strings.ToLower(name), x) }):
+		return 0
+	case companies.MatchString(name):
+		return 2
+	}
+	return 1
+}
+
+// providerOf is the provider that a name speaks of: StripeGateway in a library for several.
+func (p *project) providerOf(text string) string {
+	for _, x := range standins() {
+		if strings.Contains(strings.ToLower(text), x) {
+			return x
+		}
+	}
+	return p.provider
+}
+
 // secret is a made-up key for a constructor argument that wants one.
-func (p *project) secret(name string) string {
+func (p *project) secret(name, provider string) string {
 	n := bare(name)
 	if !secretArg.MatchString(n) || strings.Contains(n, "idempot") {
 		return ""
 	}
 	up := strings.ToUpper(regexp.MustCompile(`([a-z])([A-Z])`).ReplaceAllString(name, "${1}_$2"))
-	if !strings.Contains(up, strings.ToUpper(p.provider)) {
-		up = strings.ToUpper(p.provider) + "_" + up
+	if !strings.Contains(up, strings.ToUpper(provider)) {
+		up = strings.ToUpper(provider) + "_" + up
 	}
 	if strings.Contains(up, "CLIENT_ID") {
 		return "test-client-id"
@@ -577,10 +638,10 @@ func split(s, sep string) []string {
 }
 
 // jsParams reads the parameters of a JavaScript function: from its text, from what the body reads, and from the types.
-func (p *project) jsParams(f probed) []param {
+func (p *project) jsParams(f probed, owner string) []param {
 	out := []param{}
 	last := path.Base(strings.ReplaceAll(f.Path, ".", "/"))
-	declared := p.declared(last, f.Class)
+	declared := p.declared(last, f.Class, owner)
 	for i, t := range split(f.Text, ",") {
 		t = strings.TrimSpace(regexp.MustCompile(`/\*.*?\*/`).ReplaceAllString(t, ""))
 		if t == "" || strings.HasPrefix(t, "...") {
@@ -594,7 +655,7 @@ func (p *project) jsParams(f probed) []param {
 			typ = strings.TrimSpace(x)
 			a.Required = a.Required && !strings.Contains(n, "?")
 		}
-		a.Schema = p.fromType(typ, 0)
+		a.Schema, a.typ = p.fromType(typ, 0), typ
 		if props, _ := a.Schema["properties"].(map[string]any); len(props) == 0 {
 			fields := map[string]any{}
 			req := []any{}
@@ -635,14 +696,24 @@ func (p *project) jsParams(f probed) []param {
 }
 
 // declared finds a function's or constructor's parameters in the project's type declarations.
-func (p *project) declared(name string, class bool) []string {
+// owner is the class that has the function, if any.
+func (p *project) declared(name string, class bool, owner string) []string {
 	re := regexp.MustCompile(`(?s)\b` + regexp.QuoteMeta(name) + `\s*(?:<[^>(]*>)?\s*(?::\s*)?\(((?:[^()]|\([^()]*\))*)\)\s*(?::|=>|\{)`)
 	if class {
 		re = regexp.MustCompile(`(?s)class\s+` + regexp.QuoteMeta(name) + `\b.*?\bconstructor\s*\(((?:[^()]|\([^()]*\))*)\)`)
 	}
+	texts := []string{}
 	for _, s := range p.src {
 		if strings.HasSuffix(s.name, ".ts") || strings.HasSuffix(s.name, ".mts") || strings.HasSuffix(s.name, ".cts") {
-			for _, m := range re.FindAllStringSubmatch(s.text, 6) {
+			texts = append(texts, s.text)
+			if at := regexp.MustCompile(`(?:class|interface)\s+` + regexp.QuoteMeta(cmp.Or(owner, "-")) + `\b`).FindStringIndex(s.text); at != nil {
+				texts = append([]string{s.text[at[0]:]}, texts...)
+			}
+		}
+	}
+	for _, text := range texts {
+		{
+			for _, m := range re.FindAllStringSubmatch(text, 6) {
 				if strings.Contains(m[1], ":") {
 					return split(regexp.MustCompile(`(?s)/\*.*?\*/|//[^\n]*`).ReplaceAllString(m[1], ""), ",")
 				}
@@ -758,6 +829,10 @@ func block(s string) string {
 }
 
 func (p *project) shape(body string, depth int) map[string]any {
+	hints := map[string]string{}
+	for _, m := range regexp.MustCompile(`(?s)/\*\*((?:[^*]|\*[^/])*)\*/\s*(?:readonly\s+)?['"]?(\w+)['"]?\??\s*:`).FindAllStringSubmatch(body, -1) {
+		hints[m[2]] = strings.TrimSpace(regexp.MustCompile(`(?m)^\s*\* ?`).ReplaceAllString(m[1], ""))
+	}
 	body = regexp.MustCompile(`(?s)/\*.*?\*/|//[^\n]*`).ReplaceAllString(body, "")
 	props, req := map[string]any{}, []any{}
 	sep := ";"
@@ -772,7 +847,11 @@ func (p *project) shape(body string, depth int) map[string]any {
 			if strings.Contains(m[3], "=>") {
 				continue
 			}
-			props[m[1]] = p.fromType(m[3], depth+1)
+			t := p.fromType(m[3], depth+1)
+			if hints[m[1]] != "" {
+				t["description"] = hints[m[1]]
+			}
+			props[m[1]] = t
 			if m[2] == "" {
 				req = append(req, m[1])
 			}

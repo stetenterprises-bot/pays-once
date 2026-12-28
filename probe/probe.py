@@ -1,8 +1,8 @@
 # Runs inside the sandbox, beside the project. Input: [{"file": "pkg.payments", "make": "m.Client(...)"}].
 # Output: every function found in the module, or in the object that "make" builds, with a schema for each parameter.
-import base64, dataclasses, decimal, enum, gzip, importlib, inspect, json, sys, types, typing
+import base64, dataclasses, decimal, enum, gzip, importlib, inspect, json, re, sys, types, typing
 
-found, errors = [], []
+found, errors, seen = [], [], set()
 
 
 def where(t):
@@ -89,6 +89,10 @@ def look(i, path, v, depth, home):
         except Exception:
             continue
         at = f"{path}.{n}" if path else n
+        if (inspect.isclass(x) or inspect.isroutine(x) and not inspect.ismethod(x)) and depth == 0:
+            if id(x) in seen:  # the same thing under another module's name
+                continue
+            seen.add(id(x))
         near = str(getattr(x, "__module__", "")).split(".")[0] == home
         try:
             if inspect.isclass(x):
@@ -109,4 +113,9 @@ for i, x in enumerate(json.loads(sys.argv[1])):
         look(i, "", eval(x["make"], {"m": m, "D": decimal.Decimal, "importlib": importlib}) if x.get("make") else m, 0, x["file"].split(".")[0])
     except BaseException as e:
         errors.append(f"{x['file']}: {type(e).__name__}: {e}"[:500])
+# The log of a history holds 64 KB, so the sources share a budget, and what looks like money comes first.
+left = 120000
+for f in sorted(found, key=lambda f: -bool(re.search("refund|transfer|payout|charge|pay|disburs|captur", f["path"], re.I)) - 2 * bool(re.search(r"\.create\(|/v\d/|\.post\(", f["src"]))):
+    f["src"] = f["src"][: max(0, min(left, 4000))]
+    left -= len(f["src"])
 sys.stdout.write("\n<<pays-once:" + base64.b64encode(gzip.compress(json.dumps({"found": found, "errors": errors}, default=str).encode())).decode() + ">>\n")
