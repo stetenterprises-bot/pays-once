@@ -1,0 +1,3 @@
+{ "trigger": { "command": "python3 pay.py" },
+  "stand_ins": [{ "name": "acmepay", "hosts": ["api.acmepay.com"], "source": "made up for this example", "key_header": "Idempotency-Key",
+    "routes": [{ "method": "POST", "path": "/v1/transfers", "kind": "transfer", "party": "destination.id", "amount": "amount", "currency": "currency" }] }] }

@@ -1,0 +1,5 @@
+{
+  "trigger": { "mcp": { "command": "node server.mjs", "tool": "refund_order", "arguments": { "charge": "ch_1Order", "amount": 700 } } },
+  "seed": { "stripe": [{ "id": "ch_1Order", "object": "charge", "amount": 5000, "currency": "usd", "status": "succeeded", "paid": true, "captured": true }] },
+  "env": { "STRIPE_SECRET_KEY": "sk_test_x" }
+}

@@ -1,0 +1,4 @@
+{
+  "trigger": { "command": "node pay.mjs 42" },
+  "env": { "BRIDGE_API_KEY": "sk-test-x" }
+}

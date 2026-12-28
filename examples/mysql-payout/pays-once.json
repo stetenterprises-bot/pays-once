@@ -1,0 +1,1 @@
+{ "services": ["mysql"], "prepare": "php pay.php setup", "trigger": { "command": "php pay.php", "repeat": "always" }, "says_paid": "php -r '$d = new PDO(\"mysql:host=127.0.0.1;dbname=app\", \"app\", \"app\"); echo $d->query(\"select count(*) from payouts where state = \\\"paid\\\"\")->fetchColumn();'" }

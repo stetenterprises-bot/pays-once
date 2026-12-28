@@ -1,0 +1,4 @@
+{
+  "trigger": { "command": "node payout.mjs 42" },
+  "env": { "PAYPAL_CLIENT_ID": "test", "PAYPAL_SECRET": "test" }
+}

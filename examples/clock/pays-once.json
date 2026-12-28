@@ -1,0 +1,1 @@
+{ "trigger": { "command": "sh now.sh", "repeat": "never" }, "tick": "sh now.sh" }

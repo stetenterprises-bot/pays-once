@@ -1,0 +1,2 @@
+{ "start": "node --no-warnings server.mjs",
+  "trigger": { "webhook": { "provider": "stripe", "url": "http://127.0.0.1:8080/", "secret": "whsec_test", "event": { "type": "checkout.session.completed", "data": { "object": { "id": "dl_1" } } } } } }

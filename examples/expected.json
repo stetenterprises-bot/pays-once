@@ -1,0 +1,18 @@
+{
+  "payout-job": "PAYS_TWICE_ON_REPEAT / no key",
+  "payout-job-fixed": "PAYS_TWICE_ON_REPEAT / same key",
+  "webhook-server": "PAYS_TWICE / no key",
+  "webhook-server-fixed": "PAYS_TWICE / same key",
+  "queue-worker": "PAYS_TWICE / new key",
+  "queue-worker-fixed": "PAYS_TWICE / same key",
+  "mysql-payout": "PAYS_TWICE / new key",
+  "mcp-refund": "PAYS_TWICE / no key",
+  "lookup-before-resend": "PAYS_ONCE",
+  "paypal-batch": "PAYS_TWICE_ON_REPEAT / new key",
+  "paypal-batch-fixed": "PAYS_ONCE",
+  "coinbase-send": "PAYS_TWICE_ON_REPEAT / new key",
+  "coinbase-send-fixed": "PAYS_ONCE",
+  "webhook-race": "PAYS_TWICE / no key",
+  "own-stand-in": "PAYS_TWICE / no key",
+  "two-equal-payouts": "PAYS_TWICE_ON_REPEAT / same key"
+}

@@ -1,0 +1,1 @@
+{ "name": "queue-worker", "private": true, "type": "module", "dependencies": { "pg": "8.13.1", "stripe": "17.5.0" } }

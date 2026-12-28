@@ -1,0 +1,4 @@
+{
+  "trigger": { "command": "node pay.mjs 42" },
+  "env": { "STRIPE_SECRET_KEY": "sk_test_x" }
+}

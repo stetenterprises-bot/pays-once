@@ -1,0 +1,1 @@
+{ "trigger": { "command": "ruby pay.rb 7" }, "env": { "STRIPE_SECRET_KEY": "sk_test_x" } }

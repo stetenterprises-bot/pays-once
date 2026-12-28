@@ -1,0 +1,38 @@
+name: SET Crash Test
+description: Finds out whether a crash, a lost answer, a repeated request or a clock jump can make your code pay twice.
+branding: { icon: repeat, color: blue }
+inputs:
+  directory: { description: The project folder, default: "." }
+  version: { description: The version of pays-once, default: "0.1.0" }
+  args: { description: More flags for "pays-once run", default: "" }
+outputs:
+  verdict: { description: "PAYS_ONCE, PAYS_TWICE, PAYS_TWICE_ON_REPEAT, LOSES_PAYMENT or NO_VERDICT", value: "${{ steps.run.outputs.verdict }}" }
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env: { VERSION: "${{ inputs.version }}", REPO: "${{ github.action_repository }}" }
+      run: |
+        set -euo pipefail
+        base="https://github.com/$REPO/releases/download/v$VERSION"
+        cd "$RUNNER_TEMP"
+        curl -fsSLO "$base/pays-once-linux-amd64"
+        curl -fsSLO "$base/SHA256SUMS"
+        grep ' pays-once-linux-amd64$' SHA256SUMS | sha256sum -c -
+        install -m 755 pays-once-linux-amd64 "$RUNNER_TEMP/pays-once"
+        # Ubuntu 24.04 blocks unprivileged user namespaces, which the sandbox is made of.
+        sudo sysctl -qw kernel.apparmor_restrict_unprivileged_userns=0 || true
+    - id: run
+      shell: bash
+      env: { DIR: "${{ inputs.directory }}", ARGS: "${{ inputs.args }}" }
+      run: |
+        set +e
+        "$RUNNER_TEMP/pays-once" run --json "$RUNNER_TEMP/pays-once.json" --replays "$RUNNER_TEMP/replays" --badge "$RUNNER_TEMP/pays-once.svg" $ARGS "$DIR" | tee "$RUNNER_TEMP/report.txt"
+        code=${PIPESTATUS[0]}
+        verdict=$(sed -n 's/^  "verdict": "\(.*\)",$/\1/p' "$RUNNER_TEMP/pays-once.json" | head -1)
+        echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
+        { echo '```'; cat "$RUNNER_TEMP/report.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+        exit $code
+    - if: always()
+      uses: actions/upload-artifact@v4
+      with: { name: pays-once, path: "${{ runner.temp }}/pays-once.json\n${{ runner.temp }}/replays\n${{ runner.temp }}/pays-once.svg", if-no-files-found: ignore }

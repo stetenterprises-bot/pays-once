@@ -1,0 +1,9 @@
+{
+  "setup": ["npm install --ignore-scripts --no-audit --no-fund --silent"],
+  "services": ["postgres"],
+  "prepare": "node migrate.mjs",
+  "start": "node worker.mjs",
+  "trigger": { "command": "node enqueue.mjs" },
+  "seed": { "stripe": [{ "id": "pi_1Order", "object": "payment_intent", "amount": 5000, "currency": "usd", "status": "succeeded" }] },
+  "env": { "STRIPE_SECRET_KEY": "sk_test_x" }
+}
